@@ -10,7 +10,7 @@ use super::keys::VIEW_NAMES;
 use super::widgets::{column_chart, human_bytes, human_rate, level_style};
 use crate::state::AppState;
 
-pub fn render(f: &mut Frame, st: &AppState) {
+pub fn render(f: &mut Frame, st: &mut AppState) {
     let area = f.area();
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -127,7 +127,7 @@ fn kv(k: &str, v: impl Into<String>) -> (String, String) {
 
 // ---- Proxies ----
 
-fn proxies(f: &mut Frame, area: Rect, st: &AppState) {
+fn proxies(f: &mut Frame, area: Rect, st: &mut AppState) {
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(42), Constraint::Percentage(58)])
@@ -137,9 +137,13 @@ fn proxies(f: &mut Frame, area: Rect, st: &AppState) {
         .borders(Borders::ALL);
     let ginner = gblock.inner(cols[0]);
     f.render_widget(gblock, cols[0]);
+    let gh = ginner.height as usize;
+    keep_visible(st.group_sel, &mut st.group_offset, gh, st.groups.len());
     let items: Vec<ListItem> = st
         .groups
         .iter()
+        .skip(st.group_offset)
+        .take(gh)
         .map(|g| {
             let now = g.now.as_deref().unwrap_or("—");
             ListItem::new(format!(
@@ -152,7 +156,7 @@ fn proxies(f: &mut Frame, area: Rect, st: &AppState) {
         })
         .collect();
     let mut gstate = ListState::default();
-    gstate.select(Some(st.group_sel.min(st.groups.len().saturating_sub(1))));
+    gstate.select(Some(st.group_sel.saturating_sub(st.group_offset)));
     f.render_stateful_widget(
         List::new(items)
             .highlight_style(
@@ -181,13 +185,19 @@ fn proxies(f: &mut Frame, area: Rect, st: &AppState) {
         });
     let minner = mblock.inner(cols[1]);
     f.render_widget(mblock, cols[1]);
+    let mh = minner.height as usize;
+    let member_count = st.selected_group().map_or(0, |g| g.all.len());
+    keep_visible(st.member_sel, &mut st.member_offset, mh, member_count);
     let Some(group) = st.selected_group() else {
         return;
     };
     let items: Vec<ListItem> = group
         .all
         .iter()
-        .map(|node| {
+        .enumerate()
+        .skip(st.member_offset)
+        .take(mh)
+        .map(|(idx, node)| {
             let delay = st
                 .delays
                 .get(node)
@@ -198,17 +208,7 @@ fn proxies(f: &mut Frame, area: Rect, st: &AppState) {
                 Some(false) => "✗",
                 None => "?",
             };
-            let mark = if st.member_sel
-                == group
-                    .all
-                    .iter()
-                    .position(|n| n == node)
-                    .unwrap_or(usize::MAX)
-            {
-                "▶ "
-            } else {
-                "  "
-            };
+            let mark = if st.member_sel == idx { "▶ " } else { "  " };
             let current = group.now.as_deref() == Some(node.as_str());
             let style = if current {
                 Style::default()
@@ -227,9 +227,20 @@ fn proxies(f: &mut Frame, area: Rect, st: &AppState) {
     f.render_widget(List::new(items), minner);
 }
 
+/// 把视口偏移调到选中项可见，并夹在 [0, len-h]。
+fn keep_visible(sel: usize, off: &mut usize, h: usize, len: usize) {
+    let h = h.max(1);
+    if sel < *off {
+        *off = sel;
+    } else if sel + 1 >= *off + h {
+        *off = sel + 1 - h;
+    }
+    *off = (*off).min(len.saturating_sub(h));
+}
+
 // ---- Connections ----
 
-fn connections(f: &mut Frame, area: Rect, st: &AppState) {
+fn connections(f: &mut Frame, area: Rect, st: &mut AppState) {
     let block = Block::default()
         .title(title(2, "连接（x 关选中 · X 关全部）"))
         .borders(Borders::ALL);
@@ -237,9 +248,13 @@ fn connections(f: &mut Frame, area: Rect, st: &AppState) {
     f.render_widget(block, area);
     let header = Row::new(["主机", "进程", "规则", "链路", "上行", "下载", "开始"])
         .style(Style::default().add_modifier(Modifier::BOLD));
+    let visible = inner.height.saturating_sub(2) as usize;
+    keep_visible(st.conn_sel, &mut st.conn_offset, visible, st.conns.len());
     let rows: Vec<Row> = st
         .conns
         .iter()
+        .skip(st.conn_offset)
+        .take(visible)
         .map(|c| {
             Row::new([
                 c.host.clone(),
@@ -263,10 +278,7 @@ fn connections(f: &mut Frame, area: Rect, st: &AppState) {
     ];
     let mut state = TableState::default();
     if !st.conns.is_empty() {
-        let sel = st.conn_sel.min(st.conns.len() - 1);
-        state.select(Some(sel));
-        let visible = inner.height.saturating_sub(2) as usize;
-        *state.offset_mut() = sel.saturating_sub(visible);
+        state.select(Some(st.conn_sel.saturating_sub(st.conn_offset)));
     }
     f.render_stateful_widget(
         Table::new(rows, widths)
@@ -518,7 +530,7 @@ fn help_popup(f: &mut Frame) {
         ("全局", "1–5 切视图 · Tab/Shift+Tab 循环 · ? 帮助 · q 退出"),
         (
             "Proxies",
-            "← → 切列 · ↑↓ 移动 · Enter/Space 切节点 · t 单点测速 · T 整组测速 · d 清 fixed · R 刷新组",
+            "← → 切列 · ↑↓ 移动 · PgUp/PgDn/g/G 翻页 · Enter/Space 切节点 · t 单点测速 · T 整组测速（c 取消） · d 清 fixed · R 刷新组",
         ),
         ("Connections", "↑↓ 移动 · x 关选中 · X 关全部"),
         ("Logs", "↑↓ 滚动（0 = 跟随最新） · f 循环过滤"),

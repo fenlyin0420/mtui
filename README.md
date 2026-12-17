@@ -47,7 +47,8 @@ mihomo_config = ""              # mihomo 配置文件（E 键用）；空 = ~/.c
 | Proxies | `↑`/`↓`（`k`/`j`） | 移动光标 |
 | Proxies | `Enter` / `Space` | 切到成员（PUT select） |
 | Proxies | `t` | 单点测速（订阅节点走 providers 路由） |
-| Proxies | `T` | 整组测速（group delay） |
+| Proxies | `T` | 整组测速（客户端 8 并发拉延迟，带进度，`c` 取消） |
+| Proxies / Connections | `PgUp`/`PgDn`/`g`/`G` | 列表翻页 / 跳顶/底（视口跟随选中项） |
 | Proxies | `d` | 清除该组 fixed 选择 |
 | Proxies | `R` | 刷新该组 `all`（GET /proxies/{g}） |
 | Connections | `↑`/`↓` | 移动光标 |

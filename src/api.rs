@@ -192,16 +192,6 @@ impl Api {
         .await
     }
 
-    pub async fn group_delay(&self, name: &str) -> Result<Value> {
-        let qs = query(&delay_query(&self.test_url));
-        self.send(
-            reqwest::Method::GET,
-            self.url(&format!("/group/{}/delay", pencode(name)), &qs),
-            None,
-        )
-        .await
-    }
-
     #[allow(dead_code)] // spec §3 表内封装，v1 视图未用到
     pub async fn rules(&self) -> Result<Value> {
         self.send(reqwest::Method::GET, self.url("/rules", ""), None)
@@ -239,7 +229,11 @@ impl Api {
     /// 订阅内单节点测速（spec §3 坑 1：use: 节点走这条）。
     pub async fn provider_node_delay(&self, p: &str, px: &str) -> Result<Value> {
         let qs = query(&delay_query(&self.test_url));
-        let path = format!("/providers/proxies/{}/{}", pencode(p), pencode(px));
+        let path = format!(
+            "/providers/proxies/{}/{}/healthcheck",
+            pencode(p),
+            pencode(px)
+        );
         self.send(reqwest::Method::GET, self.url(&path, &qs), None)
             .await
     }

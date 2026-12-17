@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use serde_json::Value;
 
@@ -215,7 +217,15 @@ pub struct AppState {
     /// 右列焦点：true = 成员列表（Enter/t 作用于成员）
     pub member_focus: bool,
     pub member_sel: usize,
+    /// 三个列表的视口滚动偏移（首行下标）
+    pub group_offset: usize,
+    pub member_offset: usize,
+    pub conn_offset: usize,
     pub conn_sel: usize,
+    /// 整组测速：已完成数 / 总数 / 取消开关（c 键）
+    pub test_done: usize,
+    pub test_total: usize,
+    pub test_cancel: Arc<AtomicBool>,
     /// 日志视图自底部的滚动行数（0 = 跟随最新）
     pub log_scroll: usize,
     pub log_filter: LogFilter,
@@ -247,7 +257,13 @@ impl AppState {
             group_sel: 0,
             member_focus: false,
             member_sel: 0,
+            group_offset: 0,
+            member_offset: 0,
+            conn_offset: 0,
             conn_sel: 0,
+            test_done: 0,
+            test_total: 0,
+            test_cancel: Arc::new(AtomicBool::new(false)),
             log_scroll: 0,
             log_filter: LogFilter::Info,
         }

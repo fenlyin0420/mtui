@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -326,8 +327,8 @@ async fn run_ui(api: Api, state: Shared) -> Result<()> {
 async fn event_loop(terminal: &mut DefaultTerminal, api: Api, state: Shared) -> Result<()> {
     loop {
         terminal.draw(|f: &mut Frame| {
-            let st = state.lock().unwrap();
-            views::render(f, &st);
+            let mut st = state.lock().unwrap();
+            views::render(f, &mut st);
         })?;
         if crossterm::event::poll(Duration::from_millis(250))?
             && let crossterm::event::Event::Key(k) = crossterm::event::read()?
@@ -426,6 +427,52 @@ fn proxies_key(st: &mut AppState, code: KeyCode, api: &Api, state: &Shared) {
                 st.member_sel = 0;
             }
         }
+        KeyCode::PageUp | KeyCode::Home => {
+            if st.member_focus {
+                st.member_sel = st.member_sel.saturating_sub(10);
+            } else {
+                st.group_sel = if code == KeyCode::Home {
+                    0
+                } else {
+                    st.group_sel.saturating_sub(10)
+                };
+                st.member_sel = 0;
+            }
+        }
+        KeyCode::PageDown | KeyCode::End => {
+            if st.member_focus {
+                st.member_sel = (st.member_sel + 10).min(member_count.saturating_sub(1));
+            } else {
+                st.group_sel = if code == KeyCode::End {
+                    group_count.saturating_sub(1)
+                } else {
+                    (st.group_sel + 10).min(group_count.saturating_sub(1))
+                };
+                st.member_sel = 0;
+            }
+        }
+        KeyCode::Char('g') => {
+            if st.member_focus {
+                st.member_sel = 0;
+            } else {
+                st.group_sel = 0;
+                st.member_sel = 0;
+            }
+        }
+        KeyCode::Char('G') => {
+            if st.member_focus {
+                st.member_sel = member_count.saturating_sub(1);
+            } else {
+                st.group_sel = group_count.saturating_sub(1);
+                st.member_sel = 0;
+            }
+        }
+        KeyCode::Char('c') => {
+            if st.test_total > 0 {
+                st.test_cancel.store(true, Ordering::Relaxed);
+                st.set_status("取消整组测速…", false);
+            }
+        }
         KeyCode::Enter | KeyCode::Char(' ') => {
             if !st.member_focus {
                 st.member_focus = true;
@@ -439,13 +486,32 @@ fn proxies_key(st: &mut AppState, code: KeyCode, api: &Api, state: &Shared) {
         KeyCode::Char('t') => {
             if let Some(node) = st.selected_group().and_then(|g| g.all.get(st.member_sel)) {
                 let node = node.clone();
-                test_one(api.clone(), state.clone(), node);
+                let provider = provider_for_node(&st.providers, &node).map(str::to_string);
+                test_one(api.clone(), state.clone(), node, provider);
             }
         }
         KeyCode::Char('T') => {
             if let Some(g) = st.selected_group() {
                 let name = g.name.clone();
-                test_group(api.clone(), state.clone(), name);
+                let pairs: Vec<(Option<String>, String)> = g
+                    .all
+                    .iter()
+                    .map(|n| {
+                        (
+                            provider_for_node(&st.providers, n).map(str::to_string),
+                            n.clone(),
+                        )
+                    })
+                    .collect();
+                let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                st.test_cancel = cancel.clone();
+                st.test_done = 0;
+                st.test_total = pairs.len();
+                st.set_status(
+                    format!("{name} 整组测速 0/{}（c 取消）", pairs.len()),
+                    false,
+                );
+                test_group(api.clone(), state.clone(), name, pairs, cancel);
             }
         }
         KeyCode::Char('d') => {
@@ -482,6 +548,18 @@ fn connections_key(st: &mut AppState, code: KeyCode, api: &Api, state: &Shared) 
         KeyCode::Down | KeyCode::Char('j') => {
             st.conn_sel = (st.conn_sel + 1).min(n.saturating_sub(1))
         }
+        KeyCode::PageUp | KeyCode::Home => {
+            st.conn_sel = if code == KeyCode::Home {
+                0
+            } else {
+                st.conn_sel.saturating_sub(10)
+            }
+        }
+        KeyCode::PageDown | KeyCode::End => {
+            st.conn_sel = (st.conn_sel + 10).min(n.saturating_sub(1))
+        }
+        KeyCode::Char('g') => st.conn_sel = 0,
+        KeyCode::Char('G') => st.conn_sel = n.saturating_sub(1),
         KeyCode::Char('x') => {
             if let Some(c) = st.conns.get(st.conn_sel) {
                 let id = c.id.clone();
@@ -665,8 +743,7 @@ fn select_node(api: Api, state: Shared, group: String, node: String) {
     });
 }
 
-fn test_one(api: Api, state: Shared, node: String) {
-    let provider = provider_for_node(&state.lock().unwrap().providers, &node).map(str::to_string);
+fn test_one(api: Api, state: Shared, node: String, provider: Option<String>) {
     tokio::spawn(async move {
         // 坑 1：provider 内节点走 providers 路由，内建节点才走 /proxies/{n}/delay
         let r = match &provider {
@@ -687,25 +764,58 @@ fn test_one(api: Api, state: Shared, node: String) {
     });
 }
 
-fn test_group(api: Api, state: Shared, name: String) {
+/// 整组测速：客户端 8 并发逐员拉延迟（服务端 /group/delay 是串行的，
+/// 百成员组会挂几分钟无反馈），带进度与 c 取消。
+/// 整组测速：调用方（持锁线程）已算好 pairs 与取消开关；这里只 spawn。
+fn test_group(
+    api: Api,
+    state: Shared,
+    name: String,
+    pairs: Vec<(Option<String>, String)>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+) {
+    let total = pairs.len();
     tokio::spawn(async move {
-        let r = api.group_delay(&name).await;
-        let mut st = state.lock().unwrap();
-        match r {
-            Ok(v) => {
-                let mut n = 0;
-                if let Some(map) = v.as_object() {
-                    for (k, val) in map {
-                        if let Some(ms) = val.as_u64() {
-                            st.delays.insert(k.clone(), ms);
-                            n += 1;
-                        }
+        let done = Arc::new(AtomicUsize::new(0));
+        let results = futures::stream::iter(pairs)
+            .map(|(provider, node)| {
+                let api = api.clone();
+                let cancel = cancel.clone();
+                let done = done.clone();
+                let state = state.clone();
+                let name = name.clone();
+                async move {
+                    let ms = if cancel.load(Ordering::Relaxed) {
+                        None
+                    } else {
+                        let r = match &provider {
+                            Some(p) => api.provider_node_delay(p, &node).await,
+                            None => api.proxy_delay(&node).await,
+                        };
+                        r.ok().and_then(|v| v.get("delay").and_then(Value::as_u64))
+                    };
+                    let d = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    if d.is_multiple_of(10) || d == total {
+                        let mut st = state.lock().unwrap();
+                        st.test_done = d;
+                        st.set_status(format!("{name} 整组测速 {d}/{total}（c 取消）"), false);
                     }
+                    (node, ms)
                 }
-                st.set_status(format!("{name} 整组测速完成，{n} 项"), false);
+            })
+            .buffer_unordered(8)
+            .collect::<Vec<_>>()
+            .await;
+        let mut st = state.lock().unwrap();
+        let mut ok = 0;
+        for (node, ms) in results {
+            if let Some(ms) = ms {
+                st.delays.insert(node, ms);
+                ok += 1;
             }
-            Err(e) => st.push_error(format!("{name} 整组测速失败: {e}")),
         }
+        st.test_done = st.test_total;
+        st.set_status(format!("{name} 整组测速完成：{ok}/{total} 有延迟"), false);
     });
 }
 
