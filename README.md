@@ -1,7 +1,8 @@
 # mtui
 
 mihomo 内核的 Rust TUI 外壳：**实时监控 + 节点/策略组切换 + 运行时配置操作**。
-数据面全部走 mihomo external-controller API（REST + WebSocket）。
+数据面全部走 mihomo external-controller API（REST + WebSocket）；
+接口清单与坑位见 `docs/api.md`，设计规格见 `docs/spec.md`。
 
 ## 依赖
 
