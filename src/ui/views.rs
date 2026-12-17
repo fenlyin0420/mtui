@@ -134,7 +134,12 @@ fn proxies(f: &mut Frame, area: Rect, st: &mut AppState) {
         .split(area);
     let gblock = Block::default()
         .title(title(1, "策略组（← → 换列）"))
-        .borders(Borders::ALL);
+        .borders(Borders::ALL)
+        .border_style(if st.member_focus {
+            Style::default()
+        } else {
+            Style::default().fg(Color::Yellow)
+        });
     let ginner = gblock.inner(cols[0]);
     f.render_widget(gblock, cols[0]);
     let gh = ginner.height as usize;
@@ -162,7 +167,8 @@ fn proxies(f: &mut Frame, area: Rect, st: &mut AppState) {
             .highlight_style(
                 Style::default()
                     .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
+                    .add_modifier(Modifier::BOLD)
+                    .bg(Color::DarkGray),
             )
             .highlight_symbol("▶ "),
         ginner,
@@ -217,11 +223,17 @@ fn proxies(f: &mut Frame, area: Rect, st: &mut AppState) {
             } else {
                 Style::default()
             };
-            ListItem::new(Line::from(vec![
+            let line = Line::from(vec![
                 Span::raw(mark),
                 Span::styled(node.clone(), style),
                 Span::raw(format!("  {delay:>8}  {alive}")),
-            ]))
+            ]);
+            let line = if st.member_sel == idx {
+                line.style(Style::default().bg(Color::DarkGray))
+            } else {
+                line
+            };
+            ListItem::new(line)
         })
         .collect();
     f.render_widget(List::new(items), minner);
