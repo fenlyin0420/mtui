@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 
 use serde_json::Value;
 
@@ -200,7 +201,11 @@ pub struct AppState {
     /// 节点全名 → 最近一次测速毫秒
     pub delays: HashMap<String, u64>,
     pub traffic: Ring<TrafficSample>,
+    /// 展示用累计 = base + live；base 经 /storage 落盘跨重启保留
     pub totals: (u64, u64),
+    pub totals_base: (u64, u64),
+    pub totals_prev: Option<(u64, u64)>,
+    pub totals_last_write: Option<Instant>,
     pub logs: Ring<LogEntry>,
     pub conns: Vec<ConnItem>,
     pub conn_totals: (u64, u64),
@@ -243,6 +248,9 @@ impl AppState {
             delays: HashMap::new(),
             traffic: Ring::new(TRAFFIC_CAP),
             totals: (0, 0),
+            totals_base: (0, 0),
+            totals_prev: None,
+            totals_last_write: None,
             logs: Ring::new(LOG_CAP),
             conns: Vec::new(),
             conn_totals: (0, 0),
@@ -267,6 +275,20 @@ impl AppState {
             log_scroll: 0,
             log_filter: LogFilter::Info,
         }
+    }
+
+    /// mihomo 计数器单调递增；若发现回退即 mihomo 重启，把上次读数折进基线。
+    pub fn advance_totals(&mut self, live: (u64, u64)) -> (u64, u64) {
+        if let Some(p) = self.totals_prev {
+            if live.0 < p.0 {
+                self.totals_base.0 += p.0;
+            }
+            if live.1 < p.1 {
+                self.totals_base.1 += p.1;
+            }
+        }
+        self.totals_prev = Some(live);
+        (self.totals_base.0 + live.0, self.totals_base.1 + live.1)
     }
 
     pub fn set_status(&mut self, msg: impl Into<String>, err: bool) {
@@ -322,6 +344,27 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn totals_fold_on_counter_reset() {
+        let mut st = AppState::new(crate::config::Config::default());
+        assert_eq!(st.advance_totals((100, 200)), (100, 200));
+        assert_eq!(st.advance_totals((150, 260)), (150, 260));
+        // mihomo 重启：计数器回退 → 上次读数折进基线，累计保持单调
+        assert_eq!(st.advance_totals((10, 20)), (160, 280));
+        assert_eq!(st.advance_totals((15, 25)), (165, 285));
+    }
+
+    #[test]
+    fn totals_baseline_from_storage() {
+        let mut st = AppState::new(crate::config::Config::default());
+        st.totals_base = (5, 7);
+        st.totals_prev = Some((5, 7));
+        // 同一段 mihomo 生命周期：读数不变 → 累计 = 持久化总量
+        assert_eq!(st.advance_totals((5, 7)), (10, 14));
+        // mihomo 也重启过：回退折进基线
+        assert_eq!(st.advance_totals((3, 2)), (13, 16));
+    }
 
     #[test]
     fn ring_evicts_oldest() {

@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
@@ -40,6 +40,7 @@ async fn app(cfg: Config, notice: Option<String>) -> Result<()> {
         state.lock().unwrap().set_status(n, false);
     }
     // 首帧数据不等第一个轮询周期
+    restore_totals(api.clone(), state.clone()).await;
     poll_once(&api, &state).await;
     tokio::spawn(poll_loop(api.clone(), state.clone()));
     tokio::spawn(stream_task(
@@ -167,18 +168,71 @@ async fn poll_once(api: &Api, state: &Shared) {
     }
 }
 
-fn handle_traffic(st: &mut AppState, v: &Value) {
+fn handle_traffic(st: &mut AppState, v: &Value, api: &Api, _state: &Shared) {
     let sample = crate::state::TrafficSample {
         up: v.get("up").and_then(Value::as_u64).unwrap_or(0),
         down: v.get("down").and_then(Value::as_u64).unwrap_or(0),
     };
     st.traffic.push(sample);
     if let (Some(u), Some(d)) = (v.get("upTotal"), v.get("downTotal")) {
-        st.totals = (u.as_u64().unwrap_or(0), d.as_u64().unwrap_or(0));
+        let live = (u.as_u64().unwrap_or(0), d.as_u64().unwrap_or(0));
+        st.totals = st.advance_totals(live);
+        persist_totals_throttled(api, st);
     }
 }
 
-fn handle_connections(st: &mut AppState, v: &Value) {
+/// 累计流量经 mihomo /storage 落盘：5s 节流写一次，退出时再补一次。
+const TOTALS_KEY: &str = "mtui-totals";
+
+fn totals_snapshot(st: &AppState) -> Value {
+    json!({
+        "base_up": st.totals_base.0,
+        "base_down": st.totals_base.1,
+        "live_up": st.totals_prev.map_or(0, |p| p.0),
+        "live_down": st.totals_prev.map_or(0, |p| p.1),
+    })
+}
+
+fn persist_totals_throttled(api: &Api, st: &mut AppState) {
+    let now = Instant::now();
+    if st
+        .totals_last_write
+        .is_some_and(|t| now.duration_since(t) < Duration::from_secs(5))
+    {
+        return;
+    }
+    st.totals_last_write = Some(now);
+    let body = totals_snapshot(st);
+    let api = api.clone();
+    tokio::spawn(async move {
+        let _ = api.put_storage(TOTALS_KEY, body).await;
+    });
+}
+
+/// 启动时恢复基线：base + 上次 live；mihomo 计数器若已回退由 advance_totals 折基线。
+async fn restore_totals(api: Api, state: Shared) {
+    let v = match api.get_storage(TOTALS_KEY).await {
+        Ok(v) => v,
+        Err(_) => return,
+    };
+    if v.is_null() {
+        return;
+    }
+    let base = (
+        v.get("base_up").and_then(Value::as_u64).unwrap_or(0),
+        v.get("base_down").and_then(Value::as_u64).unwrap_or(0),
+    );
+    let live = (
+        v.get("live_up").and_then(Value::as_u64).unwrap_or(0),
+        v.get("live_down").and_then(Value::as_u64).unwrap_or(0),
+    );
+    let mut st = state.lock().unwrap();
+    st.totals_base = base;
+    st.totals_prev = Some(live);
+    st.totals = (base.0 + live.0, base.1 + live.1);
+}
+
+fn handle_connections(st: &mut AppState, v: &Value, _api: &Api, _state: &Shared) {
     st.conn_totals = (
         v.get("downloadTotal").and_then(Value::as_u64).unwrap_or(0),
         v.get("uploadTotal").and_then(Value::as_u64).unwrap_or(0),
@@ -235,7 +289,7 @@ fn handle_connections(st: &mut AppState, v: &Value) {
     st.conns = out;
 }
 
-fn handle_logs(st: &mut AppState, v: &Value) {
+fn handle_logs(st: &mut AppState, v: &Value, _api: &Api, _state: &Shared) {
     let level = LogLevel::parse(v.get("type").and_then(Value::as_str).unwrap_or("info"));
     let text = v
         .get("payload")
@@ -253,7 +307,7 @@ async fn stream_task(
     slot: usize,
     path: &'static str,
     extra: Vec<(&'static str, String)>,
-    handler: fn(&mut AppState, &Value),
+    handler: fn(&mut AppState, &Value, &Api, &Shared),
 ) {
     let mut backoff = Duration::from_secs(1);
     loop {
@@ -286,7 +340,7 @@ async fn stream_task(
                     match serde_json::from_str::<Value>(text) {
                         Ok(v) => {
                             let mut st = state.lock().unwrap();
-                            handler(&mut st, &v);
+                            handler(&mut st, &v, &api, &state);
                         }
                         Err(e) => {
                             let mut st = state.lock().unwrap();
@@ -317,7 +371,12 @@ async fn run_ui(api: Api, state: Shared) -> Result<()> {
     execute!(stdout, EnterAlternateScreen, cursor::Hide)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
-    let result = event_loop(&mut terminal, api, state).await;
+    let result = event_loop(&mut terminal, api.clone(), state.clone()).await;
+    let snap = {
+        let st = state.lock().unwrap();
+        totals_snapshot(&st)
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(3), api.put_storage(TOTALS_KEY, snap)).await;
     execute!(terminal.backend_mut(), LeaveAlternateScreen, cursor::Show)?;
     terminal.backend_mut().flush()?;
     disable_raw_mode()?;

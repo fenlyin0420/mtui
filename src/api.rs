@@ -238,6 +238,25 @@ impl Api {
             .await
     }
 
+    /// /storage/{key}：mihomo 侧落盘的 KV（跨 mihomo 重启存活），空键返回 null。
+    pub async fn get_storage(&self, key: &str) -> Result<Value> {
+        self.send(
+            reqwest::Method::GET,
+            self.url(&format!("/storage/{}", pencode(key)), ""),
+            None,
+        )
+        .await
+    }
+
+    pub async fn put_storage(&self, key: &str, body: Value) -> Result<Value> {
+        self.send(
+            reqwest::Method::PUT,
+            self.url(&format!("/storage/{}", pencode(key)), ""),
+            Some(body),
+        )
+        .await
+    }
+
     pub async fn close_conn(&self, id: &str) -> Result<Value> {
         self.send(
             reqwest::Method::DELETE,
