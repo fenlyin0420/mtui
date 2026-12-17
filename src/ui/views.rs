@@ -448,16 +448,17 @@ fn status_bar(f: &mut Frame, area: Rect, st: &AppState) {
         spans.push(Span::styled(" · ", Style::default().fg(Color::DarkGray)));
         spans.push(Span::styled(s, style));
     };
+    // 定宽槽位：字段内容变化不推动后续字段移位
     push(
-        st.version.clone().unwrap_or_else(|| "—".into()),
+        format!("{:<8}", st.version.clone().unwrap_or_else(|| "—".into())),
         Style::default(),
     );
-    push(format!("mode {}", st.mode()), Style::default());
-    push(format!("{} 连接", st.conns.len()), Style::default());
+    push(format!("mode {:<6}", st.mode()), Style::default());
+    push(format!("{:>4} 连接", st.conns.len()), Style::default());
     let rate = st.traffic.last();
     push(
         format!(
-            "↑{} ↓{}",
+            "↑{:>10} ↓{:>10}",
             human_rate(rate.map_or(0, |s| s.up)),
             human_rate(rate.map_or(0, |s| s.down))
         ),
