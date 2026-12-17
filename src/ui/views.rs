@@ -449,10 +449,6 @@ fn status_bar(f: &mut Frame, area: Rect, st: &AppState) {
         spans.push(Span::styled(s, style));
     };
     // 定宽槽位：字段内容变化不推动后续字段移位
-    push(
-        format!("{:<8}", st.version.clone().unwrap_or_else(|| "—".into())),
-        Style::default(),
-    );
     push(format!("mode {:<6}", st.mode()), Style::default());
     push(format!("{:>4} 连接", st.conns.len()), Style::default());
     let rate = st.traffic.last();
